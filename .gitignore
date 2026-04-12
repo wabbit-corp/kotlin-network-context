@@ -1,9 +1,22 @@
 .DS_Store
 Thumbs.db
 
-/.is-dev-mode
-/.is-local-mode
-/.is-ij-mode
+# Temporary scratch space
+/tmp/
+/.tmp/
+/tmp-*/
+/tmp_*/
+/tmp.*/
+/.tmp-*/
+/.tmp_*/
+/.tmp.*/
+tmp-*
+tmp_*
+tmp.*
+.tmp-*
+.tmp_*
+.tmp.*
+*.bak
 
 /.gradle
 /build
@@ -12,7 +25,13 @@ Thumbs.db
 !**/src/test/**/build/
 /.kotlin
 /kotlin-js-store
+**/.gradle/
+**/build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+**/kotlin-js-store/
 local.properties
+/settings.local.gradle.kts
 
 ### IntelliJ IDEA ###
 /.idea/**
