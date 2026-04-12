@@ -1,9 +1,14 @@
 package one.wabbit.networkcontext.util
 
-import java.io.ByteArrayOutputStream
 import java.nio.charset.Charset
 import java.time.Duration
-import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
+import one.wabbit.exec.Exec
+import one.wabbit.exec.ExecError
+import one.wabbit.exec.ExecOutcome
+import one.wabbit.exec.ExecSpec
+import one.wabbit.exec.TextEncoding
+import one.wabbit.exec.execBlockingOutcome
 
 data class CommandResult(
     val command: List<String>,
@@ -18,51 +23,61 @@ class CommandRunner(
     // On Windows especially, stdout/stderr may not be UTF-8. Default charset is a safer baseline.
     private val charset: Charset = Charset.defaultCharset()
 ) {
+    private val textEncoding: TextEncoding = TextEncoding.Named(charset.name())
+
+    private val captureSpec =
+        ExecSpec.SinkSpec.Capture(
+            maxBytes = 4 * 1024 * 1024,
+            keep = ExecSpec.Keep.Head,
+            overflow = ExecSpec.OverflowPolicy.DrainAndTruncate,
+        )
+
     fun run(vararg command: String, timeout: Duration? = null): CommandResult =
         run(command.toList(), timeout)
 
     fun run(command: List<String>, timeout: Duration? = null): CommandResult {
-        val pb = ProcessBuilder(command)
-        pb.redirectErrorStream(false)
+        val spec =
+            ExecSpec(
+                argv = command,
+                stdout = ExecSpec.StdoutSpec.Pipe(captureSpec),
+                stderr = ExecSpec.StderrSpec.Pipe(captureSpec),
+                timeout = (timeout ?: defaultTimeout).toMillis().milliseconds,
+            )
 
-        val process = try {
-            pb.start()
-        } catch (e: Exception) {
-            return CommandResult(command, exitCode = null, stdout = "", stderr = e.toString(), timedOut = false)
+        return when (val outcome = Exec.execBlockingOutcome(spec)) {
+            is ExecOutcome.Success ->
+                CommandResult(
+                    command = command,
+                    exitCode = outcome.result.exitCode.value,
+                    stdout = outcome.result.stdout?.text(textEncoding) ?: "",
+                    stderr = outcome.result.stderr?.text(textEncoding) ?: "",
+                    timedOut = false,
+                )
+
+            is ExecOutcome.Failure -> failureResult(command, outcome.error)
         }
-
-        val out = ByteArrayOutputStream()
-        val err = ByteArrayOutputStream()
-
-        val outThread = Thread {
-            process.inputStream.use { it.copyTo(out) }
-        }.apply { isDaemon = true; start() }
-
-        val errThread = Thread {
-            process.errorStream.use { it.copyTo(err) }
-        }.apply { isDaemon = true; start() }
-
-        val to = timeout ?: defaultTimeout
-        val finished = process.waitFor(to.toMillis(), TimeUnit.MILLISECONDS)
-        val timedOut = !finished
-
-        val exitCode = if (finished) process.exitValue() else null
-        if (timedOut) {
-            // Best-effort: kill it.
-            process.destroy()
-            process.destroyForcibly()
-        }
-
-        // Give IO threads a moment to flush.
-        outThread.join(200)
-        errThread.join(200)
-
-        return CommandResult(
-            command = command,
-            exitCode = exitCode,
-            stdout = out.toString(charset),
-            stderr = err.toString(charset),
-            timedOut = timedOut
-        )
     }
+
+    private fun failureResult(command: List<String>, error: ExecError): CommandResult =
+        when (error) {
+            is ExecError.TimedOut ->
+                CommandResult(
+                    command = command,
+                    exitCode = null,
+                    stdout = error.captures?.stdout?.text(textEncoding) ?: "",
+                    stderr = error.captures?.stderr?.text(textEncoding) ?: "",
+                    timedOut = true,
+                )
+
+            else ->
+                CommandResult(
+                    command = command,
+                    exitCode = null,
+                    stdout = error.captures?.stdout?.text(textEncoding) ?: "",
+                    stderr = error.captures?.stderr?.text(textEncoding)
+                        ?: error.cause?.toString()
+                        ?: error.message,
+                    timedOut = false,
+                )
+        }
 }
